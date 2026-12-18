@@ -1,0 +1,2144 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Informe de campo desde WhatsApp</title>
+<meta name="claude:search" content="Herramienta para convertir un chat exportado de WhatsApp en un informe técnico. Filtra por técnico y fechas, ubica fotos en la conversación, gestiona reportes en un tablero Kanban y exporta a JSON, HTML y Word. Tema claro u oscuro.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script>tailwind.config={darkMode:'class'}</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lucide@0.453.0/dist/umd/lucide.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.js"></script>
+<style>:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}</style>
+</head><body class="bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100">
+<div id="root"></div>
+<script>const {
+  useState,
+  useEffect,
+  useMemo,
+  useRef
+} = React;
+const Ic = ({
+  n,
+  s = 16,
+  c = ''
+}) => {
+  const d = lucide.icons[n];
+  if (!d) return null;
+  return /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    width: s,
+    height: s,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    className: 'shrink-0 ' + c
+  }, (typeof d[0] === 'string' ? d[2] || [] : d).map(([t, a], i) => React.createElement(t, {
+    ...a,
+    key: i
+  })));
+};
+const uid = () => Math.random().toString(36).slice(2, 9);
+const LS = 'wa-informe-v1';
+const load = () => {
+  try {
+    return JSON.parse(localStorage.getItem(LS)) || {};
+  } catch (e) {
+    return {};
+  }
+};
+const DEF_TPL = {
+  title: 'Informe de intervención técnica',
+  accent: '#0f766e',
+  fields: [{
+    id: 'f1',
+    label: 'Contrato',
+    value: '',
+    kind: 'text'
+  }, {
+    id: 'f2',
+    label: 'OT',
+    value: '',
+    kind: 'text'
+  }, {
+    id: 'f3',
+    label: 'Observaciones generales',
+    value: '',
+    kind: 'text'
+  }, {
+    id: 'f4',
+    label: 'Firma técnico',
+    value: '',
+    kind: 'firma'
+  }, {
+    id: 'f5',
+    label: 'Firma supervisor',
+    value: '',
+    kind: 'firma'
+  }]
+};
+const DEF_COLS = [{
+  id: 'c1',
+  name: 'Pendiente'
+}, {
+  id: 'c2',
+  name: 'En revisión'
+}, {
+  id: 'c3',
+  name: 'Observado'
+}, {
+  id: 'c4',
+  name: 'Aprobado'
+}];
+const SEV = {
+  baja: 'bg-emerald-100 text-emerald-800',
+  media: 'bg-amber-100 text-amber-800',
+  alta: 'bg-orange-100 text-orange-800',
+  'crítica': 'bg-red-100 text-red-800'
+};
+const B = 'inline-flex items-center gap-1 px-2 py-1 rounded border text-xs hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-600';
+const P = 'inline-flex items-center gap-1 px-3 py-1.5 rounded text-sm text-white bg-teal-700 hover:bg-teal-800';
+const I = 'border rounded px-2 py-1 text-sm bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600 w-full';
+const C = 'border rounded-lg bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 p-3';
+const fd = d => d ? d.split('-').reverse().join('/') : '';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;'
+})[c]);
+const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+const SYS = /cifrado de extremo|end-to-end|creó el grupo|created group|se unió|joined|cambió el|changed (the )?(group|this)|añadió|salió del|security code|código de seguridad|mensajes temporales|disappearing/i;
+const MEDIA = /<(multimedia omitido|media omitted)>|(image|imagen|foto|video|sticker) (omitted|omitida|omitido)|\(archivo adjunto\)|\(file attached\)/i;
+function parse(t, px = '') {
+  const re = /^\[?(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4}),?\s+(\d{1,2})[:.](\d{2})(?:[:.]\d{2})?\s*([ap]\.?\s?m\.?)?\]?\s*(?:[-–]\s*)?(.*)$/i;
+  const rows = [];
+  let cur = null;
+  t.replace(/[\u200e\u200f\u202f\u00a0\ufeff]/g, ' ').split(/\r?\n/).forEach(l => {
+    const m = re.exec(l);
+    if (m) {
+      const am = /^([^:]{1,60}?):\s([\s\S]*)$/.exec(m[7]);
+      if (!am || SYS.test(am[2]) && am[2].length < 140) {
+        cur = null;
+        return;
+      }
+      cur = {
+        a: +m[1],
+        b: +m[2],
+        y: +m[3],
+        h: +m[4],
+        mi: m[5],
+        ap: m[6],
+        author: am[1].trim(),
+        text: am[2]
+      };
+      rows.push(cur);
+    } else if (cur && l.trim()) cur.text += '\n' + l;
+  });
+  const mdy = rows.some(r => r.b > 12) ? false : rows.some(r => r.a > 12) ? false : false;
+  const us = rows.some(r => r.b > 12) && !rows.some(r => r.a > 12);
+  return rows.map((r, i) => {
+    let d = us ? r.b : r.a,
+      mo = us ? r.a : r.b,
+      y = r.y < 100 ? 2000 + r.y : r.y,
+      h = r.h;
+    if (r.ap) {
+      if (/^p/i.test(r.ap) && h < 12) h += 12;
+      if (/^a/i.test(r.ap) && h === 12) h = 0;
+    }
+    const p = n => String(n).padStart(2, '0');
+    return {
+      id: 'm' + px + i,
+      date: `${y}-${p(mo)}-${p(d)}`,
+      time: `${p(h)}:${r.mi}`,
+      author: r.author,
+      text: r.text.trim(),
+      media: MEDIA.test(r.text)
+    };
+  });
+}
+const SAMPLE = `[10/11/2026, 8:05:12] Carlos Muñoz (Técnico): Inicio revisión de bomba P-102 en planta norte
+[10/11/2026, 8:05:30] Mensajes y llamadas cifrados de extremo a extremo.
+[10/11/2026, 8:40:02] Carlos Muñoz (Técnico): Se detecta fuga en sello mecánico
+Presión de descarga baja, 2.1 bar
+[10/11/2026, 8:41:10] Carlos Muñoz (Técnico): <Multimedia omitido>
+[10/11/2026, 9:02:44] Marcela Rojas (Supervisor): Confirmo, procede con el cambio de sello
+[11/11/2026, 10:15:00] Carlos Muñoz (Técnico): Sello reemplazado, prueba en vacío OK
+[11/11/2026, 10:16:20] Carlos Muñoz (Técnico): <Multimedia omitido>
+[11/11/2026, 15:30:09] Carlos Muñoz (Técnico): Tablero TC-3 con sulfatación en borneras, requiere limpieza
+[12/11/2026, 9:00:41] Carlos Muñoz (Técnico): Limpieza de borneras terminada, torque verificado
+[12/11/2026, 9:50:12] Marcela Rojas (Supervisor): Gracias, envía el informe`;
+const dayLbl = d => new Date(d + 'T12:00').toLocaleDateString('es-CL', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric'
+});
+function App() {
+  const L = useMemo(load, []);
+  const [tab, setTab] = useState(0);
+  const [raw, setRaw] = useState([]);
+  const [extra, setExtra] = useState(L.extra || []);
+  const [edits, setEdits] = useState(L.edits || {});
+  const [del, setDel] = useState(L.del || []);
+  const [subj, setSubj] = useState(L.subj || []);
+  const [subjName, setSubjName] = useState(L.subjName || '');
+  const [from, setFrom] = useState(L.from || '');
+  const [to, setTo] = useState(L.to || '');
+  const [asc, setAsc] = useState(true);
+  const [dark, setDark] = useState(L.dark ?? window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const [tpl, setTpl] = useState(L.tpl || DEF_TPL);
+  const [cols, setCols] = useState(L.cols || DEF_COLS);
+  const [reports, setReports] = useState(L.reports || []);
+  const [cfg, setCfg] = useState(L.cfg || {
+    pos: 'debajo',
+    w: 480,
+    header: '',
+    footer: 'Generado desde chat de WhatsApp',
+    firmas: true,
+    manual: true
+  });
+  const [photos, setPhotos] = useState([]);
+  const [pl, setPl] = useState({});
+  const [editId, setEditId] = useState(null);
+  const [editTxt, setEditTxt] = useState('');
+  const [prev, setPrev] = useState(null);
+  const [toasts, setToasts] = useState([]);
+  const [hist, setHist] = useState([]);
+  const [b64, setB64] = useState(true);
+  const [dl, setDl] = useState(null);
+  const [lastWord, setLastWord] = useState(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [selRep, setSelRep] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [notes, setNotes] = useState(L.notes || []);
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+  }, [dark]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS, JSON.stringify({
+        tpl,
+        cols,
+        edits,
+        del,
+        extra,
+        reports,
+        cfg,
+        subj,
+        subjName,
+        from,
+        to,
+        dark,
+        notes
+      }));
+    } catch (e) {}
+  }, [tpl, cols, edits, del, extra, reports, cfg, subj, subjName, from, to, dark, notes]);
+  useEffect(() => {
+    try {
+      window.claude?.use('downloads').then(setDl).catch(() => {});
+    } catch (e) {}
+  }, []);
+  const toast = (t, k = 'ok') => {
+    const id = uid();
+    setToasts(x => [...x, {
+      id,
+      t,
+      k
+    }]);
+    setTimeout(() => setToasts(x => x.filter(y => y.id !== id)), 3200);
+  };
+  const all = useMemo(() => [...raw, ...extra].filter(m => !del.includes(m.id)).map(m => edits[m.id] != null ? {
+    ...m,
+    text: edits[m.id]
+  } : m).map((m, i) => ({
+    ...m,
+    i
+  })).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time) || a.i - b.i), [raw, extra, del, edits]);
+  const authors = useMemo(() => {
+    const c = {};
+    all.forEach(m => c[m.author] = (c[m.author] || 0) + 1);
+    return Object.entries(c).sort((a, b) => b[1] - a[1]);
+  }, [all]);
+  const view = useMemo(() => {
+    const v = all.filter(m => (!subj.length || subj.includes(m.author)) && (!from || m.date >= from) && (!to || m.date <= to));
+    return asc ? v : [...v].reverse();
+  }, [all, subj, from, to, asc]);
+  const repsView = useMemo(() => reports.filter(r => (!from || !r.date || r.date >= from) && (!to || !r.date || r.date <= to)), [reports, from, to]);
+  const subjLabel = subjName || subj.join(' + ') || 'Sin sujeto';
+  const pOf = id => photos.find(p => p.id === id);
+  const phs = r => {
+    const l = (r.photos || []).map(pOf).filter(Boolean);
+    return cfg.manual ? l.sort((a, b) => photos.indexOf(a) - photos.indexOf(b)) : l.sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const ingestMsgs = m => {
+    if (!m.length) {
+      toast('No se encontraron mensajes con formato WhatsApp', 'err');
+      return null;
+    }
+    setRaw(m);
+    const c = {};
+    m.forEach(x => c[x.author] = (c[x.author] || 0) + 1);
+    const top = Object.entries(c).sort((a, b) => b[1] - a[1])[0][0];
+    setSubj([top]);
+    const ds = m.map(x => x.date).sort();
+    setFrom(ds[0]);
+    setTo(ds[ds.length - 1]);
+    toast(m.length + ' mensajes cargados');
+    return top;
+  };
+  const ingest = t => ingestMsgs(parse(t));
+  const sched = useMemo(() => {
+    const days = {},
+      used = new Set();
+    view.forEach(m => {
+      const rs = repsView.filter(r => r.mid === m.id);
+      rs.forEach(r => used.add(r.id));
+      (days[m.date] = days[m.date] || []).push({
+        k: 'm',
+        time: m.time,
+        m,
+        ps: photos.filter(p => pl[p.id]?.mid === m.id),
+        rs
+      });
+    });
+    repsView.filter(r => !used.has(r.id) && r.date).forEach(r => (days[r.date] = days[r.date] || []).push({
+      k: 'r',
+      time: r.time || '00:00',
+      r,
+      ps: [],
+      rs: []
+    }));
+    const ks = Object.keys(days).sort();
+    if (!asc) ks.reverse();
+    return ks.map(d => ({
+      date: d,
+      items: days[d].sort((a, b) => asc ? a.time.localeCompare(b.time) : b.time.localeCompare(a.time))
+    }));
+  }, [view, photos, pl, repsView, asc]);
+  const tm = m => new Date(m.date + 'T' + m.time + ':00').getTime();
+  const autoPlace = (ph, ms, sj) => {
+    const out = {},
+      used = new Set(),
+      L2 = [...ms].sort((a, b) => tm(a) - tm(b)),
+      ins = m => !sj.length || sj.includes(m.author),
+      H = 60 * 60000;
+    [...ph].sort((a, b) => (a.t ?? 0) - (b.t ?? 0)).forEach(p => {
+      if (p.t == null) return;
+      const dy = new Date(p.t),
+        ds = `${dy.getFullYear()}-${String(dy.getMonth() + 1).padStart(2, '0')}-${String(dy.getDate()).padStart(2, '0')}`;
+      let best = null,
+        bd = Infinity;
+      L2.filter(m => m.media && !used.has(m.id) && (p.dateOnly ? m.date === ds : Math.abs(tm(m) - p.t) <= 15 * 60000)).forEach(m => {
+        const d = (ins(m) ? 0 : 1e12) + (p.dateOnly ? tm(m) : Math.abs(tm(m) - p.t));
+        if (d < bd) {
+          bd = d;
+          best = m;
+        }
+      });
+      if (best) {
+        used.add(best.id);
+        out[p.id] = {
+          mid: best.id,
+          pos: 'replace',
+          auto: 1
+        };
+        return;
+      }
+      if (p.dateOnly) {
+        const day = L2.filter(m => m.date === ds),
+          m = [...day.filter(ins)].pop() || day.pop();
+        if (m) out[p.id] = {
+          mid: m.id,
+          pos: 'after',
+          auto: 1
+        };
+        return;
+      }
+      const rv = [...L2].reverse(),
+        bef = rv.find(m => tm(m) <= p.t && p.t - tm(m) <= H && ins(m)) || rv.find(m => tm(m) <= p.t && p.t - tm(m) <= H);
+      if (bef) {
+        out[p.id] = {
+          mid: bef.id,
+          pos: 'after',
+          auto: 1
+        };
+        return;
+      }
+      const aft = L2.find(m => tm(m) >= p.t && tm(m) - p.t <= H && ins(m)) || L2.find(m => tm(m) >= p.t && tm(m) - p.t <= H);
+      if (aft) out[p.id] = {
+        mid: aft.id,
+        pos: 'before',
+        auto: 1
+      };
+    });
+    return out;
+  };
+  const relate = () => {
+    const r = autoPlace(photos.filter(p => !pl[p.id]), all, subj);
+    setPl(x => ({
+      ...x,
+      ...r
+    }));
+    toast(Object.keys(r).length + ' fotos relacionadas con el chat');
+  };
+  const Sched = () => sched.length ? /*#__PURE__*/React.createElement("div", {
+    className: "mb-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "CalendarRange",
+    s: 16
+  }), "Cronograma"), sched.map(d => /*#__PURE__*/React.createElement("div", {
+    key: d.date,
+    className: "mb-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "text-sm font-semibold px-2 py-1 rounded capitalize",
+    style: {
+      background: tpl.accent + '22',
+      color: tpl.accent
+    }
+  }, dayLbl(d.date)), /*#__PURE__*/React.createElement("div", {
+    className: "border-l-2 ml-3 pl-3 mt-2 space-y-3",
+    style: {
+      borderColor: tpl.accent
+    }
+  }, d.items.map((it, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    className: "relative text-sm"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "absolute -left-[19px] top-1.5 w-2 h-2 rounded-full",
+    style: {
+      background: tpl.accent
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "text-xs text-slate-500"
+  }, /*#__PURE__*/React.createElement("b", null, it.time), it.k === 'm' ? ' · ' + it.m.author : ' · Reporte manual'), it.k === 'm' ? it.m.media ? it.ps.length ? null : /*#__PURE__*/React.createElement("p", {
+    className: "italic text-slate-500"
+  }, "📎 Archivo multimedia") : /*#__PURE__*/React.createElement("p", {
+    className: "whitespace-pre-wrap"
+  }, it.m.text) : /*#__PURE__*/React.createElement("p", null, /*#__PURE__*/React.createElement("b", null, it.r.title)), it.ps.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-2 mt-1"
+  }, it.ps.map(p => /*#__PURE__*/React.createElement("div", {
+    key: p.id,
+    className: "w-24"
+  }, /*#__PURE__*/React.createElement(Thumb, {
+    p: p,
+    s: 96
+  }), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 truncate"
+  }, p.caption || p.name)))), it.rs.map(r => /*#__PURE__*/React.createElement("span", {
+    key: r.id,
+    className: "inline-flex items-center gap-1 mt-1 mr-1 text-xs border rounded px-2 py-0.5 border-slate-300 dark:border-slate-600"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ClipboardList",
+    s: 12
+  }), r.title, " ", /*#__PURE__*/React.createElement(Sev, {
+    v: r.sev
+  }))))))))) : null;
+  const onTxt = f => {
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => ingest(String(r.result));
+    r.readAsText(f);
+  };
+  const tsOf = f => {
+    const n = f.name;
+    let m,
+      y,
+      mo,
+      d,
+      h = null,
+      mi = null,
+      sc = 0;
+    if (m = /(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})/.exec(n)) {
+      y = +m[1];
+      mo = +m[2];
+      d = +m[3];
+      h = +m[4];
+      mi = +m[5];
+      sc = +m[6];
+    } else if (m = /(20\d{2})[-_.](\d{2})[-_.](\d{2})(?:[ _T.\-]*(?:at |a las |a la )?(\d{1,2})[-_.:h](\d{2})(?:[-_.:](\d{2}))?)?/i.exec(n)) {
+      y = +m[1];
+      mo = +m[2];
+      d = +m[3];
+      if (m[4]) {
+        h = +m[4];
+        mi = +m[5];
+        sc = +(m[6] || 0);
+      }
+    } else if (m = /(20\d{2})(\d{2})(\d{2})/.exec(n)) {
+      y = +m[1];
+      mo = +m[2];
+      d = +m[3];
+    } else if (m = /(\d{2})[-.](\d{2})[-.](20\d{2})(?:[ _]*(?:at|a las)?[ _]*(\d{1,2})[.:h-](\d{2})(?:[.:](\d{2}))?)?/i.exec(n)) {
+      d = +m[1];
+      mo = +m[2];
+      y = +m[3];
+      if (m[4]) {
+        h = +m[4];
+        mi = +m[5];
+        sc = +(m[6] || 0);
+      }
+    }
+    if (y && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return {
+      t: new Date(y, mo - 1, d, h ?? 0, mi ?? 0, sc).getTime(),
+      dateOnly: h == null,
+      tsrc: 'nombre'
+    };
+    if (f.lastModified) return {
+      t: f.lastModified,
+      dateOnly: false,
+      tsrc: 'archivo'
+    };
+    return {
+      t: null,
+      dateOnly: false,
+      tsrc: null
+    };
+  };
+  const isImg = f => /\.(jpe?g|png|webp)$/i.test(f.name);
+  const readPhoto = f => new Promise(res => {
+    const r = new FileReader();
+    r.onerror = () => res(null);
+    r.onload = () => {
+      const im = new Image();
+      im.onerror = () => res(null);
+      im.onload = () => {
+        const k = Math.min(1, 1280 / Math.max(im.width, im.height));
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(im.width * k);
+        cv.height = Math.round(im.height * k);
+        cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+        res({
+          id: uid(),
+          name: f.name.replace(/\.\w+$/, '') + '.jpg',
+          caption: '',
+          src: cv.toDataURL('image/jpeg', .85),
+          w: cv.width,
+          h: cv.height,
+          ...tsOf(f)
+        });
+      };
+      im.src = r.result;
+    };
+    r.readAsDataURL(f);
+  });
+  const addPhotos = async fs => {
+    const l = (await Promise.all([...fs].filter(isImg).map(readPhoto))).filter(Boolean).sort((a, b) => (a.t ?? 0) - (b.t ?? 0) || a.name.localeCompare(b.name));
+    setPhotos(p => [...p, ...l]);
+    return l;
+  };
+  const onFolder = async fl => {
+    const files = [...fl];
+    toast('Procesando carpeta…');
+    const tx = files.filter(f => /\.(txt|md)$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name));
+    const msgs = [],
+      nts = [];
+    for (let i = 0; i < tx.length; i++) {
+      const t = await tx[i].text();
+      const m = parse(t, 'f' + i + '_');
+      if (m.length) msgs.push(...m);else if (t.trim()) nts.push({
+        id: uid(),
+        name: tx[i].name,
+        text: t.trim()
+      });
+    }
+    const imgs = files.filter(isImg);
+    if (!msgs.length && !imgs.length && !nts.length) {
+      toast('La carpeta no tiene .txt, .md ni imágenes', 'err');
+      return;
+    }
+    const top = msgs.length ? ingestMsgs(msgs) : null;
+    const sj = top ? [top] : subj;
+    if (nts.length) setNotes(x => [...x, ...nts]);
+    const ph = await addPhotos(imgs);
+    const r = autoPlace(ph, msgs.length ? msgs : all, sj);
+    setPl(x => ({
+      ...x,
+      ...r
+    }));
+    const n = Object.keys(r).length;
+    toast(`${msgs.length} mensajes, ${ph.length} fotos (${n} relacionadas, ${ph.length - n} sin ubicar), ${nts.length} notas`);
+  };
+  const mv = (i, d) => setPhotos(p => {
+    const a = [...p],
+      j = i + d;
+    if (j < 0 || j >= a.length) return p;
+    [a[i], a[j]] = [a[j], a[i]];
+    return a;
+  });
+  const place = (pid, mid, pos) => setPl(x => ({
+    ...x,
+    [pid]: {
+      mid,
+      pos
+    }
+  }));
+  const rmPhoto = id => {
+    setPhotos(p => p.filter(x => x.id !== id));
+    setPl(x => {
+      const y = {
+        ...x
+      };
+      delete y[id];
+      return y;
+    });
+    setReports(r => r.map(q => ({
+      ...q,
+      photos: (q.photos || []).filter(i => i !== id)
+    })));
+  };
+  const upRep = (id, patch) => setReports(r => r.map(q => q.id === id ? {
+    ...q,
+    ...patch
+  } : q));
+  const newRep = m => {
+    const r = {
+      id: uid(),
+      mid: m ? m.id : undefined,
+      title: m ? m.text.split('\n')[0].slice(0, 70) : 'Nuevo reporte',
+      date: m ? m.date : from || '',
+      time: m ? m.time : '',
+      tech: m ? m.author : subjLabel,
+      asset: '',
+      sev: 'media',
+      desc: m ? m.text : '',
+      tags: [],
+      photos: m ? photos.filter(p => pl[p.id]?.mid === m.id).map(p => p.id) : [],
+      col: cols[0]?.id || ''
+    };
+    setReports(x => [...x, r]);
+    setSelRep(r.id);
+    toast('Reporte agregado');
+    return r;
+  };
+  const addMsg = () => {
+    const m = {
+      id: 'x' + uid(),
+      date: to || from || new Date().toISOString().slice(0, 10),
+      time: '12:00',
+      author: subj[0] || 'Manual',
+      text: 'Nuevo mensaje'
+    };
+    setExtra(x => [...x, m]);
+    setEditId(m.id);
+    setEditTxt(m.text);
+  };
+  const delMsg = m => {
+    m.id[0] === 'x' ? setExtra(x => x.filter(y => y.id !== m.id)) : setDel(d => [...d, m.id]);
+    toast('Mensaje borrado');
+  };
+
+  // ---------- exportación ----------
+  const placeLbl = p => {
+    const q = pl[p.id];
+    if (!q) return null;
+    const m = all.find(x => x.id === q.mid);
+    return {
+      pos: q.pos,
+      mensaje: m ? `${fd(m.date)} ${m.time}` : q.mid
+    };
+  };
+  const dataObj = inc => ({
+    generado: new Date().toISOString(),
+    sujeto: subjLabel,
+    tramo: {
+      inicio: from,
+      fin: to
+    },
+    orden: asc ? 'asc' : 'desc',
+    plantilla: tpl,
+    kanban: {
+      columnas: cols,
+      tarjetas: cols.map(c => ({
+        columna: c.name,
+        reportes: repsView.filter(r => r.col === c.id).map(r => r.id)
+      }))
+    },
+    cronograma: sched.map(d => ({
+      fecha: d.date,
+      eventos: d.items.map(it => ({
+        hora: it.time,
+        autor: it.m ? it.m.author : null,
+        texto: it.m ? it.m.text : it.r.title,
+        fotos: it.ps.map(p => p.name)
+      }))
+    })),
+    notas: notes,
+    mensajes: view.map(m => ({
+      fecha: m.date,
+      hora: m.time,
+      autor: m.author,
+      texto: m.text
+    })),
+    reportes: repsView.map(r => ({
+      ...r,
+      photos: undefined,
+      fotos: phs(r).map(p => ({
+        filename: p.name,
+        caption: p.caption,
+        placement: placeLbl(p),
+        ...(inc ? {
+          base64: p.src
+        } : {})
+      }))
+    }))
+  });
+  const docHTML = word => {
+    const w = cfg.w;
+    const fig = p => `<figure style="margin:8px 0"><img src="${p.src}" width="${w}" style="max-width:100%;height:auto"><figcaption style="font-size:11px;color:#555">${esc(p.caption || p.name)}</figcaption></figure>`;
+    const ac = tpl.accent;
+    let g = '';
+    const rs = repsView.map(r => {
+      const ps = phs(r);
+      const f = ps.map(fig).join('');
+      if (cfg.pos === 'galeria') g += f;
+      return `<section class="r"><h2 style="color:${ac}">${esc(r.title)} <span class="b s-${r.sev}">${esc(r.sev)}</span></h2><p class="m">📅 ${fd(r.date)} ${esc(r.time)} · 👷 ${esc(r.tech)} · ⚙ ${esc(r.asset)} · ▣ ${esc((cols.find(c => c.id === r.col) || {}).name || '')}</p>${cfg.pos === 'arriba' ? f : ''}<p>${esc(r.desc).replace(/\n/g, '<br>')}</p>${cfg.pos === 'debajo' ? f : ''}<p>${(r.tags || []).map(t => `<span class="b">#${esc(t)}</span>`).join(' ')}</p></section>`;
+    }).join('');
+    const fl = tpl.fields.filter(f => f.kind !== 'firma').map(f => `<tr><th>${esc(f.label)}</th><td>${esc(f.value)}</td></tr>`).join('');
+    const sc = sched.length ? `<h1 style="font-size:20px;color:${ac}">Cronograma</h1>` + sched.map(d => `<h3>${esc(dayLbl(d.date))}</h3><table class="cr">` + d.items.map(it => `<tr><td class="t">${it.time}</td><td>${it.k === 'm' ? `<b>${esc(it.m.author)}</b><br>${it.m.media ? it.ps.length ? '' : '📎 Multimedia' : esc(it.m.text).replace(/\n/g, '<br>')}` : `<b>${esc(it.r.title)}</b>`}${it.ps.map(p => `<br><img src="${p.src}" width="110"> <small>${esc(p.caption || p.name)}</small>`).join('')}${it.rs.map(r => `<br><span class="b s-${r.sev}">Reporte: ${esc(r.title)}</span>`).join('')}</td></tr>`).join('') + '</table>').join('') : '';
+    const nt = notes.map(n => `<h3>${esc(n.name)}</h3><p>${esc(n.text).replace(/\n/g, '<br>')}</p>`).join('');
+    const fm = cfg.firmas ? `<table class="sg"><tr>${tpl.fields.filter(f => f.kind === 'firma').map(f => `<td><br><br>______________________<br>${esc(f.label)}<br>${esc(f.value)}</td>`).join('')}</tr></table>` : '';
+    return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(tpl.title)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:860px;margin:24px auto;padding:0 16px;color:#222}h1{border-bottom:3px solid ${ac};padding-bottom:6px}.r{border:1px solid #ddd;border-radius:6px;padding:10px 14px;margin:14px 0;page-break-inside:avoid}.m{color:#555;font-size:12px}.b{display:inline-block;background:#eef2f2;border-radius:10px;padding:1px 8px;font-size:11px}.s-baja{background:#d1fae5}.s-media{background:#fef3c7}.s-alta{background:#ffedd5}.s-crítica{background:#fee2e2}th{text-align:left;padding:3px 12px 3px 0}.sg{width:100%;margin-top:30px;text-align:center}.cr{width:100%;border-collapse:collapse}.cr td{border-top:1px solid #ddd;padding:4px 6px;vertical-align:top}.cr .t{width:55px;color:#555;font-weight:bold}</style></head><body>${cfg.header ? `<p class="m">${esc(cfg.header)}</p>` : ''}<h1>${esc(tpl.title)}</h1><p class="m">Sujeto: ${esc(subjLabel)} · Tramo: ${fd(from)} - ${fd(to)}</p><table>${fl}</table>${nt}${sc}${rs ? `<h1 style="font-size:20px;color:${ac}">Reportes</h1>` : ''}${rs || '<p>Sin reportes en el tramo.</p>'}${cfg.pos === 'galeria' && g ? `<h2>Galería</h2>${g}` : ''}${fm}<p class="m">${esc(cfg.footer)}</p></body></html>`;
+  };
+  const mkDocx = async () => {
+    const D = window.docx;
+    if (!D) throw new Error('docx no disponible');
+    const tp = t => new D.Paragraph({
+      children: [new D.TextRun(t)]
+    });
+    const img = async (p, wpx = cfg.w) => {
+      const bin = atob(p.src.split(',')[1]);
+      const u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const w = wpx * 0.75,
+        h = w * p.h / p.w;
+      return [new D.Paragraph({
+        children: [new D.ImageRun({
+          data: u,
+          type: 'jpg',
+          transformation: {
+            width: w,
+            height: h
+          }
+        })]
+      }), new D.Paragraph({
+        children: [new D.TextRun({
+          text: p.caption || p.name,
+          italics: true,
+          size: 18
+        })]
+      })];
+    };
+    const k = [new D.Paragraph({
+      heading: D.HeadingLevel.TITLE,
+      children: [new D.TextRun({
+        text: tpl.title,
+        color: tpl.accent.slice(1)
+      })]
+    }), tp(`Sujeto: ${subjLabel} · Tramo: ${fd(from)} - ${fd(to)}`)];
+    tpl.fields.filter(f => f.kind !== 'firma').forEach(f => k.push(new D.Paragraph({
+      children: [new D.TextRun({
+        text: f.label + ': ',
+        bold: true
+      }), new D.TextRun(f.value || '')]
+    })));
+    if (notes.length) {
+      k.push(new D.Paragraph({
+        heading: D.HeadingLevel.HEADING_2,
+        text: 'Notas'
+      }));
+      notes.forEach(n => {
+        k.push(new D.Paragraph({
+          children: [new D.TextRun({
+            text: n.name,
+            bold: true
+          })]
+        }));
+        n.text.split('\n').forEach(l => k.push(tp(l)));
+      });
+    }
+    if (sched.length) {
+      k.push(new D.Paragraph({
+        heading: D.HeadingLevel.HEADING_2,
+        text: 'Cronograma'
+      }));
+      for (const d of sched) {
+        k.push(new D.Paragraph({
+          heading: D.HeadingLevel.HEADING_3,
+          text: dayLbl(d.date)
+        }));
+        const rows = [];
+        for (const it of d.items) {
+          const ch = [tp(it.k === 'm' ? it.m.author + ': ' + (it.m.media ? it.ps.length ? '' : 'Multimedia' : it.m.text) : it.r.title)];
+          for (const p of it.ps) {
+            ch.push(...(await img(p, 110)));
+          }
+          it.rs.forEach(r => ch.push(tp('Reporte: ' + r.title)));
+          rows.push(new D.TableRow({
+            children: [new D.TableCell({
+              width: {
+                size: 12,
+                type: D.WidthType.PERCENTAGE
+              },
+              children: [tp(it.time)]
+            }), new D.TableCell({
+              width: {
+                size: 88,
+                type: D.WidthType.PERCENTAGE
+              },
+              children: ch
+            })]
+          }));
+        }
+        k.push(new D.Table({
+          width: {
+            size: 100,
+            type: D.WidthType.PERCENTAGE
+          },
+          rows
+        }));
+      }
+      k.push(new D.Paragraph({
+        heading: D.HeadingLevel.HEADING_2,
+        text: 'Reportes'
+      }));
+    }
+    let gal = [];
+    for (const r of repsView) {
+      const ps = phs(r);
+      const im = [];
+      for (const p of ps) im.push(...(await img(p)));
+      k.push(new D.Paragraph({
+        heading: D.HeadingLevel.HEADING_2,
+        children: [new D.TextRun({
+          text: `${r.title} [${r.sev}]`,
+          color: tpl.accent.slice(1)
+        })]
+      }), tp(`${fd(r.date)} ${r.time} · ${r.tech} · ${r.asset} · ${(cols.find(c => c.id === r.col) || {}).name || ''}`));
+      if (cfg.pos === 'arriba') k.push(...im);
+      k.push(tp(r.desc));
+      if (cfg.pos === 'debajo') k.push(...im);
+      if (cfg.pos === 'galeria') gal.push(...im);
+      if (r.tags?.length) k.push(tp(r.tags.map(t => '#' + t).join('  ')));
+    }
+    if (gal.length) k.push(new D.Paragraph({
+      heading: D.HeadingLevel.HEADING_2,
+      text: 'Galería'
+    }), ...gal);
+    if (cfg.firmas) tpl.fields.filter(f => f.kind === 'firma').forEach(f => k.push(tp(''), tp(''), tp('______________________________'), tp(f.label + (f.value ? ' - ' + f.value : ''))));
+    const doc = new D.Document({
+      sections: [{
+        headers: {
+          default: new D.Header({
+            children: [tp(cfg.header || tpl.title)]
+          })
+        },
+        footers: {
+          default: new D.Footer({
+            children: [tp(cfg.footer)]
+          })
+        },
+        children: k
+      }]
+    });
+    return D.Packer.toBlob(doc);
+  };
+  const save = async (name, blob, fmt) => {
+    try {
+      if (dl) await dl.save({
+        filename: name,
+        data: blob
+      });else {
+        const u = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = u;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(u), 4000);
+      }
+      setHist(h => [{
+        id: uid(),
+        name,
+        fmt,
+        at: new Date().toLocaleString('es-CL'),
+        size: blob.size
+      }, ...h]);
+      toast('Descargado: ' + name);
+      return true;
+    } catch (e) {
+      if (e.code === 'rejected_extension' && /\.doc$/.test(name)) return save(name.replace(/\.doc$/, '.html'), blob, fmt);
+      toast(e.code === 'declined' ? 'Descarga cancelada' : e.message || 'No se pudo descargar', 'err');
+      return false;
+    }
+  };
+  const stamp = () => new Date().toISOString().slice(0, 10);
+  const expJSON = () => save(`informe-${stamp()}.json`, new Blob([JSON.stringify(dataObj(b64), null, 2)], {
+    type: 'application/json'
+  }), 'JSON');
+  const expHTML = () => save(`informe-${stamp()}.html`, new Blob([docHTML(false)], {
+    type: 'text/html'
+  }), 'HTML');
+  const expWord = async () => {
+    setBusy(true);
+    let blob, name;
+    try {
+      blob = await mkDocx();
+      name = `informe-${stamp()}.docx`;
+    } catch (e) {
+      blob = new Blob(['\ufeff' + docHTML(true).replace('<html', '<html xmlns:w="urn:schemas-microsoft-com:office:word"')], {
+        type: 'application/msword'
+      });
+      name = `informe-${stamp()}.doc`;
+      toast('docx no disponible: se genera .doc compatible con Word', 'err');
+    }
+    setLastWord({
+      name,
+      blob
+    });
+    await save(name, blob, name.endsWith('docx') ? 'Word (.docx)' : 'Word (.doc)');
+    setBusy(false);
+  };
+  const copy = async (t, l) => {
+    try {
+      await navigator.clipboard.writeText(t);
+    } catch (e) {
+      const a = document.createElement('textarea');
+      a.value = t;
+      document.body.appendChild(a);
+      a.select();
+      try {
+        document.execCommand('copy');
+      } catch (_) {}
+      a.remove();
+    }
+    toast(l + ' copiado');
+  };
+  const reset = () => {
+    try {
+      localStorage.removeItem(LS);
+    } catch (e) {}
+    setRaw([]);
+    setExtra([]);
+    setEdits({});
+    setDel([]);
+    setSubj([]);
+    setSubjName('');
+    setFrom('');
+    setTo('');
+    setTpl(DEF_TPL);
+    setCols(DEF_COLS);
+    setReports([]);
+    setPhotos([]);
+    setPl({});
+    setHist([]);
+    setLastWord(null);
+    setConfirmReset(false);
+    toast('Sesión restaurada');
+  };
+  const Thumb = ({
+    p,
+    s = 56
+  }) => /*#__PURE__*/React.createElement("img", {
+    src: p.src,
+    alt: p.name,
+    onClick: () => setPrev(p),
+    style: {
+      width: s,
+      height: s
+    },
+    className: "object-cover rounded border border-slate-300 dark:border-slate-600 cursor-zoom-in"
+  });
+  const Sev = ({
+    v
+  }) => /*#__PURE__*/React.createElement("span", {
+    className: 'px-2 py-0.5 rounded-full text-xs font-medium ' + SEV[v]
+  }, v);
+  const Empty = ({
+    i,
+    t,
+    d
+  }) => /*#__PURE__*/React.createElement("div", {
+    className: "text-center py-10 text-slate-500"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: i,
+    s: 32,
+    c: "mx-auto mb-2 opacity-60"
+  }), /*#__PURE__*/React.createElement("p", {
+    className: "font-medium"
+  }, t), /*#__PURE__*/React.createElement("p", {
+    className: "text-sm"
+  }, d));
+  const TABS = [['MessageSquare', 'Organizar conversación'], ['ClipboardList', 'Reporte y editar'], ['LayoutDashboard', 'Tablero Kanban'], ['FileText', 'Descarga Word'], ['Download', 'Zona de descargas']];
+
+  // ---------- Vista previa de reportes ----------
+  const Preview = () => /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "border-b-4 pb-2 mb-3",
+    style: {
+      borderColor: tpl.accent
+    }
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "text-lg font-semibold",
+    style: {
+      color: tpl.accent
+    }
+  }, tpl.title), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500"
+  }, subjLabel, " · ", fd(from), " - ", fd(to))), /*#__PURE__*/React.createElement("div", {
+    className: "grid sm:grid-cols-2 gap-x-4 text-sm mb-3"
+  }, tpl.fields.filter(f => f.kind !== 'firma').map(f => /*#__PURE__*/React.createElement("p", {
+    key: f.id
+  }, /*#__PURE__*/React.createElement("b", null, f.label, ":"), " ", f.value || '—'))), Sched(), notes.map(n => /*#__PURE__*/React.createElement("div", {
+    key: n.id,
+    className: "border rounded p-2 mb-2 text-sm border-slate-200 dark:border-slate-700"
+  }, /*#__PURE__*/React.createElement("b", {
+    className: "flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "StickyNote",
+    s: 14
+  }), n.name), /*#__PURE__*/React.createElement("p", {
+    className: "whitespace-pre-wrap text-xs mt-1"
+  }, n.text))), !repsView.length && /*#__PURE__*/React.createElement(Empty, {
+    i: "Inbox",
+    t: "Sin reportes en este tramo",
+    d: "Agrega uno desde un mensaje o con el botón Agregar reporte."
+  }), repsView.map(r => /*#__PURE__*/React.createElement("div", {
+    key: r.id,
+    className: "border rounded p-2 mb-2 border-slate-200 dark:border-slate-700"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap items-center gap-2"
+  }, /*#__PURE__*/React.createElement("b", {
+    className: "text-sm"
+  }, r.title), /*#__PURE__*/React.createElement(Sev, {
+    v: r.sev
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 flex flex-wrap gap-x-3"
+  }, /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement(Ic, {
+    n: "Calendar",
+    s: 12
+  }), " ", fd(r.date), " ", r.time), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement(Ic, {
+    n: "User",
+    s: 12
+  }), " ", r.tech), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement(Ic, {
+    n: "Wrench",
+    s: 12
+  }), " ", r.asset || '—')), /*#__PURE__*/React.createElement("p", {
+    className: "text-sm whitespace-pre-wrap my-1"
+  }, r.desc), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-1"
+  }, (r.tags || []).map(t => /*#__PURE__*/React.createElement("span", {
+    key: t,
+    className: "text-xs bg-slate-100 dark:bg-slate-700 rounded-full px-2"
+  }, "#", t))), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-1 mt-1"
+  }, phs(r).map(p => /*#__PURE__*/React.createElement(Thumb, {
+    key: p.id,
+    p: p,
+    s: 64
+  }))))), cfg.firmas && /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-6 mt-4 text-xs text-center"
+  }, tpl.fields.filter(f => f.kind === 'firma').map(f => /*#__PURE__*/React.createElement("div", {
+    key: f.id,
+    className: "flex-1 border-t pt-1 border-slate-400"
+  }, f.label))));
+  return /*#__PURE__*/React.createElement("div", {
+    className: "min-h-screen"
+  }, /*#__PURE__*/React.createElement("header", {
+    className: "sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-700 px-3 py-2",
+    style: {
+      paddingTop: 'calc(env(safe-area-inset-top,0px) + 8px)'
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap items-center gap-2 text-sm"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "HardHat",
+    s: 20,
+    c: "text-teal-700"
+  }), /*#__PURE__*/React.createElement("b", null, subjLabel), /*#__PURE__*/React.createElement("span", {
+    className: "flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Calendar",
+    s: 14
+  }), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: I + ' !w-36',
+    value: from,
+    onChange: e => setFrom(e.target.value)
+  }), "-", /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: I + ' !w-36',
+    value: to,
+    onChange: e => setTo(e.target.value)
+  })), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => setAsc(!asc)
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ArrowDownUp",
+    s: 14
+  }), asc ? 'Más antiguo primero' : 'Más reciente primero'), /*#__PURE__*/React.createElement("span", {
+    className: "flex gap-2 ml-auto text-xs"
+  }, /*#__PURE__*/React.createElement("span", {
+    title: "Mensajes",
+    className: B
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "MessageSquare",
+    s: 12
+  }), view.length), /*#__PURE__*/React.createElement("span", {
+    title: "Fotos",
+    className: B
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Image",
+    s: 12
+  }), photos.length), /*#__PURE__*/React.createElement("span", {
+    title: "Reportes",
+    className: B
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ClipboardList",
+    s: 12
+  }), repsView.length), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => setDark(!dark),
+    title: "Modo oscuro"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: dark ? 'Sun' : 'Moon',
+    s: 14
+  })))), /*#__PURE__*/React.createElement("nav", {
+    className: "flex gap-1 mt-2 overflow-x-auto"
+  }, TABS.map(([i, t], k) => /*#__PURE__*/React.createElement("button", {
+    key: k,
+    onClick: () => setTab(k),
+    className: 'flex items-center gap-1 px-3 py-1.5 rounded text-sm whitespace-nowrap ' + (tab === k ? 'bg-teal-700 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800')
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: i,
+    s: 14
+  }), t)))), /*#__PURE__*/React.createElement("main", {
+    className: "p-3 max-w-6xl mx-auto"
+  }, tab === 0 && /*#__PURE__*/React.createElement("div", {
+    className: "grid lg:grid-cols-2 gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "space-y-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: C,
+    onDragOver: e => e.preventDefault(),
+    onDrop: e => {
+      e.preventDefault();
+      const f = e.dataTransfer.files[0];
+      if (f && !e.dataTransfer.getData('text/pid')) onTxt(f);
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "FolderOpen",
+    s: 16
+  }), "Carpeta de trabajo"), /*#__PURE__*/React.createElement("label", {
+    className: P + ' cursor-pointer'
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "FolderOpen",
+    s: 14
+  }), "Seleccionar carpeta", /*#__PURE__*/React.createElement("input", {
+    type: "file",
+    webkitdirectory: "",
+    directory: "",
+    multiple: true,
+    className: "hidden",
+    onChange: e => {
+      onFolder(e.target.files);
+      e.target.value = '';
+    }
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 my-2"
+  }, "Lee archivos .txt y .md (chat y notas) e imágenes. Cada foto se relaciona con el chat por la fecha y hora de su nombre (por ejemplo IMG-20261110-WA0001 o WhatsApp Image 2026-11-10 at 08.41.12); si el nombre no la trae, usa la fecha del archivo."), raw.length || photos.length ? /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-2 flex flex-wrap gap-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: B
+  }, all.length, " mensajes"), /*#__PURE__*/React.createElement("span", {
+    className: B
+  }, photos.length, " fotos"), /*#__PURE__*/React.createElement("span", {
+    className: B
+  }, photos.filter(p => pl[p.id]).length, " relacionadas"), /*#__PURE__*/React.createElement("span", {
+    className: B
+  }, notes.length, " notas")) : null, notes.map(n => /*#__PURE__*/React.createElement("div", {
+    key: n.id,
+    className: "text-xs flex items-center gap-1 mb-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "StickyNote",
+    s: 12
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "truncate"
+  }, n.name), /*#__PURE__*/React.createElement("button", {
+    className: "ml-auto text-red-600",
+    onClick: () => setNotes(x => x.filter(y => y.id !== n.id))
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Trash2",
+    s: 12
+  })))), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs font-medium mt-2"
+  }, "O carga solo un .txt de chat:"), /*#__PURE__*/React.createElement("label", {
+    className: "block border-2 border-dashed rounded-lg p-5 text-center text-sm cursor-pointer border-slate-300 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "FileText",
+    s: 24,
+    c: "mx-auto mb-1"
+  }), "Arrastra el archivo aquí o haz clic para elegirlo", /*#__PURE__*/React.createElement("input", {
+    type: "file",
+    accept: ".txt,text/plain",
+    className: "hidden",
+    onChange: e => onTxt(e.target.files[0])
+  })), /*#__PURE__*/React.createElement("button", {
+    className: B + ' mt-2',
+    onClick: () => ingest(SAMPLE)
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Sparkles",
+    s: 14
+  }), "Cargar datos de ejemplo")), /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Users",
+    s: 16
+  }), "Sujeto / técnico"), !authors.length ? /*#__PURE__*/React.createElement("p", {
+    className: "text-sm text-slate-500"
+  }, "Carga un chat para ver los participantes.") : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-2 mb-2"
+  }, authors.map(([a, n]) => /*#__PURE__*/React.createElement("label", {
+    key: a,
+    className: B + ' cursor-pointer ' + (subj.includes(a) ? '!bg-teal-700 text-white' : '')
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    className: "hidden",
+    checked: subj.includes(a),
+    onChange: () => setSubj(s => s.includes(a) ? s.filter(x => x !== a) : [...s, a])
+  }), a, " (", n, ")"))), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 mb-1"
+  }, "Marca varios para combinar alias del mismo técnico."), /*#__PURE__*/React.createElement("input", {
+    className: I,
+    placeholder: "Nombre a mostrar (opcional)",
+    value: subjName,
+    onChange: e => setSubjName(e.target.value)
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: C,
+    onDragOver: e => e.preventDefault(),
+    onDrop: e => {
+      e.preventDefault();
+      if (e.dataTransfer.files.length) addPhotos(e.dataTransfer.files);
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Image",
+    s: 16
+  }), "Fotos (", photos.length, ")"), /*#__PURE__*/React.createElement("label", {
+    className: P + ' cursor-pointer'
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Plus",
+    s: 14
+  }), "Agregar fotos", /*#__PURE__*/React.createElement("input", {
+    type: "file",
+    multiple: true,
+    accept: ".jpg,.jpeg,.png,.webp,image/*",
+    className: "hidden",
+    onChange: e => {
+      addPhotos(e.target.files);
+      e.target.value = '';
+    }
+  })), " ", /*#__PURE__*/React.createElement("button", {
+    className: B + ' ml-1',
+    onClick: relate
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Link",
+    s: 14
+  }), "Relacionar con el chat"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 mt-1"
+  }, "Las imágenes viven en memoria y se pierden al recargar la página."), !photos.length && /*#__PURE__*/React.createElement(Empty, {
+    i: "Image",
+    t: "Sin fotos",
+    d: "Sube .jpg, .png o .webp para ubicarlas en la conversación."
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-2 mt-2"
+  }, photos.map((p, i) => /*#__PURE__*/React.createElement("div", {
+    key: p.id,
+    draggable: true,
+    onDragStart: e => e.dataTransfer.setData('text/pid', p.id),
+    className: "flex gap-2 items-start border rounded p-2 border-slate-200 dark:border-slate-700"
+  }, /*#__PURE__*/React.createElement(Thumb, {
+    p: p,
+    s: 64
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 space-y-1 min-w-0"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 truncate"
+  }, p.t ? new Date(p.t).toLocaleString('es-CL', {
+    dateStyle: 'short',
+    timeStyle: p.dateOnly ? undefined : 'short'
+  }) + ' (' + p.tsrc + ')' : 'Sin fecha en el nombre', pl[p.id]?.auto ? ' · relacionada auto' : ''), /*#__PURE__*/React.createElement("input", {
+    className: I,
+    placeholder: "Pie de foto",
+    value: p.caption,
+    onChange: e => setPhotos(x => x.map(y => y.id === p.id ? {
+      ...y,
+      caption: e.target.value
+    } : y))
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-1"
+  }, /*#__PURE__*/React.createElement("select", {
+    className: I + ' !w-44',
+    value: pl[p.id]?.mid || '',
+    onChange: e => e.target.value ? place(p.id, e.target.value, pl[p.id]?.pos || 'after') : setPl(x => {
+      const y = {
+        ...x
+      };
+      delete y[p.id];
+      return y;
+    })
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "Sin ubicar"), view.map(m => /*#__PURE__*/React.createElement("option", {
+    key: m.id,
+    value: m.id
+  }, fd(m.date), " ", m.time, " ", m.text.slice(0, 22)))), /*#__PURE__*/React.createElement("select", {
+    className: I + ' !w-36',
+    disabled: !pl[p.id],
+    value: pl[p.id]?.pos || 'after',
+    onChange: e => place(p.id, pl[p.id].mid, e.target.value)
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "before"
+  }, "Antes del mensaje"), /*#__PURE__*/React.createElement("option", {
+    value: "after"
+  }, "Después del mensaje"), /*#__PURE__*/React.createElement("option", {
+    value: "replace"
+  }, "Reemplazar marcador")))), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-col gap-1"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => mv(i, -1),
+    title: "Subir"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ChevronUp",
+    s: 12
+  })), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => mv(i, 1),
+    title: "Bajar"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ChevronDown",
+    s: 12
+  })), /*#__PURE__*/React.createElement("button", {
+    className: B + ' text-red-600',
+    onClick: () => rmPhoto(p.id),
+    title: "Borrar"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Trash2",
+    s: 12
+  })))))), photos.some(p => !pl[p.id]) && /*#__PURE__*/React.createElement("div", {
+    className: "mt-3 p-2 rounded bg-amber-50 dark:bg-slate-700"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs font-medium mb-1 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Inbox",
+    s: 14
+  }), "Anexos sin ubicar (arrástralos al chat)"), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-1"
+  }, photos.filter(p => !pl[p.id]).map(p => /*#__PURE__*/React.createElement("img", {
+    key: p.id,
+    src: p.src,
+    draggable: true,
+    onDragStart: e => e.dataTransfer.setData('text/pid', p.id),
+    className: "w-12 h-12 object-cover rounded cursor-grab"
+  })))))), /*#__PURE__*/React.createElement("div", {
+    className: C + ' self-start'
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-2"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "MessageSquare",
+    s: 16
+  }), "Conversación del tramo"), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: addMsg
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Plus",
+    s: 12
+  }), "Agregar mensaje")), !view.length && /*#__PURE__*/React.createElement(Empty, {
+    i: "MessageSquare",
+    t: "Sin mensajes",
+    d: "Carga un chat, elige un sujeto o amplía el tramo de fechas."
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-2"
+  }, view.map(m => {
+    const mp = photos.filter(p => pl[p.id]?.mid === m.id);
+    const rep = mp.filter(p => pl[p.id].pos === 'replace');
+    const fig = ps => ps.map(p => /*#__PURE__*/React.createElement("div", {
+      key: p.id,
+      className: "my-1"
+    }, /*#__PURE__*/React.createElement("img", {
+      src: p.src,
+      onClick: () => setPrev(p),
+      className: "max-h-40 rounded cursor-zoom-in"
+    }), /*#__PURE__*/React.createElement("p", {
+      className: "text-xs text-slate-500"
+    }, p.caption || p.name)));
+    return /*#__PURE__*/React.createElement("div", {
+      key: m.id,
+      onDragOver: e => e.preventDefault(),
+      onDrop: e => {
+        e.preventDefault();
+        const id = e.dataTransfer.getData('text/pid');
+        if (id) {
+          place(id, m.id, 'after');
+          toast('Foto ubicada');
+        }
+      },
+      className: "border rounded p-2 text-sm border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+    }, fig(mp.filter(p => pl[p.id].pos === 'before')), /*#__PURE__*/React.createElement("div", {
+      className: "flex items-center gap-2 text-xs text-slate-500"
+    }, /*#__PURE__*/React.createElement(Ic, {
+      n: "Clock",
+      s: 12
+    }), fd(m.date), " ", m.time, /*#__PURE__*/React.createElement("span", {
+      className: "ml-auto flex gap-1"
+    }, /*#__PURE__*/React.createElement("button", {
+      className: B,
+      title: "Editar",
+      onClick: () => {
+        setEditId(m.id);
+        setEditTxt(m.text);
+      }
+    }, /*#__PURE__*/React.createElement(Ic, {
+      n: "Pencil",
+      s: 12
+    })), /*#__PURE__*/React.createElement("button", {
+      className: B,
+      title: "Agregar reporte",
+      onClick: () => newRep(m)
+    }, /*#__PURE__*/React.createElement(Ic, {
+      n: "ClipboardPlus",
+      s: 12
+    })), /*#__PURE__*/React.createElement("button", {
+      className: B + ' text-red-600',
+      title: "Borrar",
+      onClick: () => delMsg(m)
+    }, /*#__PURE__*/React.createElement(Ic, {
+      n: "Trash2",
+      s: 12
+    })))), editId === m.id ? /*#__PURE__*/React.createElement("div", {
+      className: "mt-1"
+    }, /*#__PURE__*/React.createElement("textarea", {
+      className: I,
+      rows: 3,
+      value: editTxt,
+      onChange: e => setEditTxt(e.target.value)
+    }), /*#__PURE__*/React.createElement("div", {
+      className: "flex gap-1 mt-1"
+    }, /*#__PURE__*/React.createElement("button", {
+      className: P,
+      onClick: () => {
+        m.id[0] === 'x' ? setExtra(x => x.map(y => y.id === m.id ? {
+          ...y,
+          text: editTxt
+        } : y)) : setEdits(x => ({
+          ...x,
+          [m.id]: editTxt
+        }));
+        setEditId(null);
+      }
+    }, /*#__PURE__*/React.createElement(Ic, {
+      n: "Check",
+      s: 14
+    }), "Guardar"), /*#__PURE__*/React.createElement("button", {
+      className: B,
+      onClick: () => setEditId(null)
+    }, "Cancelar"))) : rep.length ? fig(rep) : /*#__PURE__*/React.createElement("p", {
+      className: 'whitespace-pre-wrap ' + (m.media ? 'italic text-slate-500' : '')
+    }, m.media ? '📎 ' : '', m.text), fig(mp.filter(p => pl[p.id].pos === 'after')));
+  })))), tab === 1 && /*#__PURE__*/React.createElement("div", {
+    className: "grid lg:grid-cols-2 gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "space-y-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "LayoutTemplate",
+    s: 16
+  }), "Plantilla del informe"), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-2 mb-2"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: I,
+    value: tpl.title,
+    onChange: e => setTpl({
+      ...tpl,
+      title: e.target.value
+    })
+  }), /*#__PURE__*/React.createElement("input", {
+    type: "color",
+    className: "h-8 w-10 shrink-0",
+    title: "Color de acento",
+    value: tpl.accent,
+    onChange: e => setTpl({
+      ...tpl,
+      accent: e.target.value
+    })
+  })), tpl.fields.map((f, i) => /*#__PURE__*/React.createElement("div", {
+    key: f.id,
+    className: "flex gap-1 mb-1"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: I + ' !w-32',
+    value: f.label,
+    onChange: e => setTpl({
+      ...tpl,
+      fields: tpl.fields.map(x => x.id === f.id ? {
+        ...x,
+        label: e.target.value
+      } : x)
+    })
+  }), /*#__PURE__*/React.createElement("input", {
+    className: I,
+    placeholder: "Valor",
+    value: f.value,
+    onChange: e => setTpl({
+      ...tpl,
+      fields: tpl.fields.map(x => x.id === f.id ? {
+        ...x,
+        value: e.target.value
+      } : x)
+    })
+  }), /*#__PURE__*/React.createElement("select", {
+    className: I + ' !w-20',
+    value: f.kind,
+    onChange: e => setTpl({
+      ...tpl,
+      fields: tpl.fields.map(x => x.id === f.id ? {
+        ...x,
+        kind: e.target.value
+      } : x)
+    })
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "text"
+  }, "Texto"), /*#__PURE__*/React.createElement("option", {
+    value: "firma"
+  }, "Firma")), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => {
+      const a = [...tpl.fields];
+      if (i > 0) {
+        [a[i], a[i - 1]] = [a[i - 1], a[i]];
+        setTpl({
+          ...tpl,
+          fields: a
+        });
+      }
+    }
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ChevronUp",
+    s: 12
+  })), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => {
+      const a = [...tpl.fields];
+      if (i < a.length - 1) {
+        [a[i], a[i + 1]] = [a[i + 1], a[i]];
+        setTpl({
+          ...tpl,
+          fields: a
+        });
+      }
+    }
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ChevronDown",
+    s: 12
+  })), /*#__PURE__*/React.createElement("button", {
+    className: B + ' text-red-600',
+    onClick: () => setTpl({
+      ...tpl,
+      fields: tpl.fields.filter(x => x.id !== f.id)
+    })
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Trash2",
+    s: 12
+  })))), /*#__PURE__*/React.createElement("button", {
+    className: B + ' mt-1',
+    onClick: () => setTpl({
+      ...tpl,
+      fields: [...tpl.fields, {
+        id: uid(),
+        label: 'Nuevo campo',
+        value: '',
+        kind: 'text'
+      }]
+    })
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Plus",
+    s: 12
+  }), "Agregar campo"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 mt-1"
+  }, "La plantilla se guarda en este navegador.")), /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-2"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "StickyNote",
+    s: 16
+  }), "Notas (", notes.length, ")"), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => setNotes([...notes, {
+      id: uid(),
+      name: 'Nota',
+      text: ''
+    }])
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Plus",
+    s: 12
+  }), "Agregar nota")), !notes.length && /*#__PURE__*/React.createElement("p", {
+    className: "text-sm text-slate-500"
+  }, "Las notas vienen de archivos .md o .txt que no son chat."), notes.map(n => /*#__PURE__*/React.createElement("div", {
+    key: n.id,
+    className: "mb-2"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1 mb-1"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: I,
+    value: n.name,
+    onChange: e => setNotes(notes.map(x => x.id === n.id ? {
+      ...x,
+      name: e.target.value
+    } : x))
+  }), /*#__PURE__*/React.createElement("button", {
+    className: B + ' text-red-600',
+    onClick: () => setNotes(notes.filter(x => x.id !== n.id))
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Trash2",
+    s: 12
+  }))), /*#__PURE__*/React.createElement("textarea", {
+    className: I,
+    rows: 3,
+    value: n.text,
+    onChange: e => setNotes(notes.map(x => x.id === n.id ? {
+      ...x,
+      text: e.target.value
+    } : x))
+  })))), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold"
+  }, "Fichas de reporte (", repsView.length, ")"), /*#__PURE__*/React.createElement("button", {
+    className: P,
+    onClick: () => newRep()
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Plus",
+    s: 14
+  }), "Agregar reporte")), !repsView.length && /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement(Empty, {
+    i: "ClipboardList",
+    t: "Sin reportes",
+    d: "Crea uno aquí o desde un mensaje del chat."
+  })), repsView.map(r => /*#__PURE__*/React.createElement("div", {
+    key: r.id,
+    className: C + (selRep === r.id ? ' ring-2 ring-teal-600' : ''),
+    onClick: () => setSelRep(r.id)
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1 mb-1"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: I + ' font-medium',
+    value: r.title,
+    onChange: e => upRep(r.id, {
+      title: e.target.value
+    })
+  }), /*#__PURE__*/React.createElement("button", {
+    className: B + ' text-red-600',
+    title: "Borrar reporte",
+    onClick: () => {
+      setReports(x => x.filter(y => y.id !== r.id));
+      toast('Reporte borrado');
+    }
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Trash2",
+    s: 12
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-1 mb-1"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: I,
+    value: r.date,
+    onChange: e => upRep(r.id, {
+      date: e.target.value
+    })
+  }), /*#__PURE__*/React.createElement("input", {
+    type: "time",
+    className: I,
+    value: r.time,
+    onChange: e => upRep(r.id, {
+      time: e.target.value
+    })
+  }), /*#__PURE__*/React.createElement("input", {
+    className: I,
+    placeholder: "Técnico",
+    value: r.tech,
+    onChange: e => upRep(r.id, {
+      tech: e.target.value
+    })
+  }), /*#__PURE__*/React.createElement("input", {
+    className: I,
+    placeholder: "Activo / equipo",
+    value: r.asset,
+    onChange: e => upRep(r.id, {
+      asset: e.target.value
+    })
+  }), /*#__PURE__*/React.createElement("select", {
+    className: I,
+    value: r.sev,
+    onChange: e => upRep(r.id, {
+      sev: e.target.value
+    })
+  }, Object.keys(SEV).map(s => /*#__PURE__*/React.createElement("option", {
+    key: s
+  }, s))), /*#__PURE__*/React.createElement("select", {
+    className: I,
+    value: r.col,
+    onChange: e => upRep(r.id, {
+      col: e.target.value
+    })
+  }, cols.map(c => /*#__PURE__*/React.createElement("option", {
+    key: c.id,
+    value: c.id
+  }, c.name)))), /*#__PURE__*/React.createElement("textarea", {
+    className: I,
+    rows: 3,
+    placeholder: "Descripción",
+    value: r.desc,
+    onChange: e => upRep(r.id, {
+      desc: e.target.value
+    })
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap items-center gap-1 my-1"
+  }, (r.tags || []).map(t => /*#__PURE__*/React.createElement("span", {
+    key: t,
+    className: "text-xs bg-slate-100 dark:bg-slate-700 rounded-full px-2 flex items-center gap-1"
+  }, "#", t, /*#__PURE__*/React.createElement("button", {
+    onClick: () => upRep(r.id, {
+      tags: r.tags.filter(x => x !== t)
+    })
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "X",
+    s: 10
+  })))), /*#__PURE__*/React.createElement("input", {
+    className: I + ' !w-32',
+    placeholder: "+ etiqueta",
+    onKeyDown: e => {
+      if (e.key === 'Enter' && e.target.value.trim()) {
+        upRep(r.id, {
+          tags: [...(r.tags || []), e.target.value.trim()]
+        });
+        e.target.value = '';
+      }
+    }
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500"
+  }, "Fotos asignadas (clic para agregar o quitar):"), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-1"
+  }, !photos.length && /*#__PURE__*/React.createElement("span", {
+    className: "text-xs text-slate-400"
+  }, "Sin fotos cargadas"), photos.map(p => {
+    const on = (r.photos || []).includes(p.id);
+    return /*#__PURE__*/React.createElement("img", {
+      key: p.id,
+      src: p.src,
+      onClick: () => upRep(r.id, {
+        photos: on ? r.photos.filter(x => x !== p.id) : [...(r.photos || []), p.id]
+      }),
+      className: 'w-12 h-12 object-cover rounded cursor-pointer ' + (on ? 'ring-2 ring-teal-600' : 'opacity-40')
+    });
+  }))))), /*#__PURE__*/React.createElement("div", {
+    className: "self-start"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Eye",
+    s: 16
+  }), "Vista previa"), /*#__PURE__*/React.createElement(Preview, null))), tab === 2 && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-2"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold"
+  }, "Tablero de reportes"), /*#__PURE__*/React.createElement("button", {
+    className: P,
+    onClick: () => setCols([...cols, {
+      id: uid(),
+      name: 'Nueva columna'
+    }])
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Plus",
+    s: 14
+  }), "Agregar columna")), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-3 overflow-x-auto pb-3 items-start"
+  }, cols.map(c => /*#__PURE__*/React.createElement("div", {
+    key: c.id,
+    className: "w-64 shrink-0 rounded-lg bg-slate-100 dark:bg-slate-800 p-2",
+    onDragOver: e => e.preventDefault(),
+    onDrop: e => {
+      const id = e.dataTransfer.getData('text/rid');
+      if (id) upRep(id, {
+        col: c.id
+      });
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1 mb-2"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: I + ' font-medium',
+    value: c.name,
+    onChange: e => setCols(cols.map(x => x.id === c.id ? {
+      ...x,
+      name: e.target.value
+    } : x))
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "text-xs self-center"
+  }, repsView.filter(r => r.col === c.id).length), /*#__PURE__*/React.createElement("button", {
+    className: B + ' text-red-600',
+    title: "Borrar columna",
+    onClick: () => {
+      if (cols.length < 2) {
+        toast('Debe quedar al menos una columna', 'err');
+        return;
+      }
+      const rest = cols.filter(x => x.id !== c.id);
+      setReports(r => r.map(q => q.col === c.id ? {
+        ...q,
+        col: rest[0].id
+      } : q));
+      setCols(rest);
+      toast('Columna borrada; sus reportes pasaron a ' + rest[0].name);
+    }
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Trash2",
+    s: 12
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-2 min-h-12"
+  }, repsView.filter(r => r.col === c.id).map(r => {
+    const p = phs(r)[0];
+    return /*#__PURE__*/React.createElement("div", {
+      key: r.id,
+      draggable: true,
+      onDragStart: e => e.dataTransfer.setData('text/rid', r.id),
+      className: C + ' cursor-grab !p-2'
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "flex gap-2"
+    }, p && /*#__PURE__*/React.createElement(Thumb, {
+      p: p,
+      s: 44
+    }), /*#__PURE__*/React.createElement("div", {
+      className: "min-w-0 flex-1"
+    }, /*#__PURE__*/React.createElement("input", {
+      className: "w-full bg-transparent text-sm font-medium outline-none",
+      value: r.title,
+      onChange: e => upRep(r.id, {
+        title: e.target.value
+      })
+    }), /*#__PURE__*/React.createElement("p", {
+      className: "text-xs text-slate-500"
+    }, fd(r.date), " ", r.time)), /*#__PURE__*/React.createElement("button", {
+      onClick: () => {
+        setReports(x => x.filter(y => y.id !== r.id));
+        toast('Reporte borrado');
+      },
+      className: "text-red-600 self-start"
+    }, /*#__PURE__*/React.createElement(Ic, {
+      n: "Trash2",
+      s: 12
+    }))), /*#__PURE__*/React.createElement("div", {
+      className: "flex flex-wrap gap-1 mt-1 items-center"
+    }, /*#__PURE__*/React.createElement(Sev, {
+      v: r.sev
+    }), (r.tags || []).map(t => /*#__PURE__*/React.createElement("span", {
+      key: t,
+      className: "text-xs bg-slate-100 dark:bg-slate-700 rounded-full px-2"
+    }, "#", t))), /*#__PURE__*/React.createElement("select", {
+      className: I + ' mt-1',
+      value: r.col,
+      onChange: e => upRep(r.id, {
+        col: e.target.value
+      })
+    }, cols.map(x => /*#__PURE__*/React.createElement("option", {
+      key: x.id,
+      value: x.id
+    }, "Mover a: ", x.name))));
+  })), /*#__PURE__*/React.createElement("button", {
+    className: B + ' mt-2 w-full justify-center',
+    onClick: () => {
+      const r = newRep();
+      upRep(r.id, {
+        col: c.id
+      });
+    }
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Plus",
+    s: 12
+  }), "Agregar tarjeta"))))), tab === 3 && /*#__PURE__*/React.createElement("div", {
+    className: "grid lg:grid-cols-2 gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: C + ' space-y-3'
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Settings",
+    s: 16
+  }), "Formato Word"), /*#__PURE__*/React.createElement("label", {
+    className: "block text-sm"
+  }, "Posición de fotos", /*#__PURE__*/React.createElement("select", {
+    className: I,
+    value: cfg.pos,
+    onChange: e => setCfg({
+      ...cfg,
+      pos: e.target.value
+    })
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "debajo"
+  }, "Debajo del texto"), /*#__PURE__*/React.createElement("option", {
+    value: "arriba"
+  }, "Arriba del texto"), /*#__PURE__*/React.createElement("option", {
+    value: "galeria"
+  }, "Galería al final"))), /*#__PURE__*/React.createElement("label", {
+    className: "block text-sm"
+  }, "Ancho de imagen: ", cfg.w, "px", /*#__PURE__*/React.createElement("input", {
+    type: "range",
+    min: "200",
+    max: "640",
+    step: "20",
+    className: "w-full",
+    value: cfg.w,
+    onChange: e => setCfg({
+      ...cfg,
+      w: +e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("label", {
+    className: "block text-sm"
+  }, "Encabezado", /*#__PURE__*/React.createElement("input", {
+    className: I,
+    value: cfg.header,
+    onChange: e => setCfg({
+      ...cfg,
+      header: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("label", {
+    className: "block text-sm"
+  }, "Pie de página", /*#__PURE__*/React.createElement("input", {
+    className: I,
+    value: cfg.footer,
+    onChange: e => setCfg({
+      ...cfg,
+      footer: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("label", {
+    className: "flex gap-2 text-sm"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: cfg.firmas,
+    onChange: e => setCfg({
+      ...cfg,
+      firmas: e.target.checked
+    })
+  }), "Incluir firmas"), /*#__PURE__*/React.createElement("label", {
+    className: "flex gap-2 text-sm"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: cfg.manual,
+    onChange: e => setCfg({
+      ...cfg,
+      manual: e.target.checked
+    })
+  }), "Respetar el orden manual de las fotos"), /*#__PURE__*/React.createElement("button", {
+    className: P,
+    disabled: busy,
+    onClick: expWord
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "FileDown",
+    s: 14
+  }), busy ? 'Generando…' : 'Descargar Word'), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500"
+  }, "Genera .docx; si la librería no carga, entrega un .doc compatible con Word.")), /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "ListTree",
+    s: 16
+  }), "Estructura del documento"), /*#__PURE__*/React.createElement("ol", {
+    className: "text-sm space-y-1"
+  }, cfg.header && /*#__PURE__*/React.createElement("li", {
+    className: "text-slate-500"
+  }, "Encabezado: ", cfg.header), /*#__PURE__*/React.createElement("li", null, /*#__PURE__*/React.createElement("b", null, tpl.title)), sched.length > 0 && /*#__PURE__*/React.createElement("li", {
+    className: "pl-3"
+  }, "▸ Cronograma (", sched.length, " días)"), tpl.fields.filter(f => f.kind !== 'firma').map(f => /*#__PURE__*/React.createElement("li", {
+    key: f.id,
+    className: "pl-3"
+  }, "· ", f.label)), repsView.map(r => /*#__PURE__*/React.createElement("li", {
+    key: r.id,
+    className: "pl-3"
+  }, "▸ ", r.title, " ", /*#__PURE__*/React.createElement("span", {
+    className: "text-slate-500"
+  }, "(", phs(r).length, " fotos, ", cfg.pos, ")"))), cfg.pos === 'galeria' && /*#__PURE__*/React.createElement("li", {
+    className: "pl-3"
+  }, "▸ Galería final"), cfg.firmas && /*#__PURE__*/React.createElement("li", {
+    className: "pl-3"
+  }, "· Firmas: ", tpl.fields.filter(f => f.kind === 'firma').map(f => f.label).join(', ') || '—'), /*#__PURE__*/React.createElement("li", {
+    className: "text-slate-500"
+  }, "Pie: ", cfg.footer)), !repsView.length && /*#__PURE__*/React.createElement("p", {
+    className: "text-sm text-amber-600 mt-2"
+  }, "No hay reportes en el tramo; el documento solo tendrá la plantilla."))), tab === 4 && /*#__PURE__*/React.createElement("div", {
+    className: "space-y-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "grid md:grid-cols-3 gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "FileJson",
+    s: 28,
+    c: "text-amber-600"
+  }), /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold"
+  }, "JSON"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 mb-2"
+  }, "Tramo, plantilla, Kanban y reportes."), /*#__PURE__*/React.createElement("label", {
+    className: "flex gap-2 text-sm mb-2"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: b64,
+    onChange: e => setB64(e.target.checked)
+  }), "Incluir fotos en base64"), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: P,
+    onClick: expJSON
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Download",
+    s: 14
+  }), "Descargar"), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => copy(JSON.stringify(dataObj(b64), null, 2), 'JSON')
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Copy",
+    s: 12
+  }), "Copiar JSON"))), /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "FileCode",
+    s: 28,
+    c: "text-sky-600"
+  }), /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold"
+  }, "HTML"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 mb-2"
+  }, "Documento autocontenido con imágenes incrustadas."), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: P,
+    onClick: expHTML
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Download",
+    s: 14
+  }), "Descargar"), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => copy(docHTML(false), 'HTML')
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Copy",
+    s: 12
+  }), "Copiar HTML"))), /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "FileText",
+    s: 28,
+    c: "text-blue-700"
+  }), /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold"
+  }, "Word"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 mb-2"
+  }, lastWord ? 'Último: ' + lastWord.name : 'Aún no generado.'), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1 flex-wrap"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: P,
+    disabled: busy,
+    onClick: expWord
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "Download",
+    s: 14
+  }), "Generar y descargar"), lastWord && /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => save(lastWord.name, lastWord.blob, 'Word')
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "RotateCcw",
+    s: 12
+  }), "Último export")))), /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-semibold mb-2 flex items-center gap-1"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "History",
+    s: 16
+  }), "Historial de descargas"), !hist.length ? /*#__PURE__*/React.createElement("p", {
+    className: "text-sm text-slate-500"
+  }, "Aún no hay descargas en esta sesión.") : /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-sm"
+  }, /*#__PURE__*/React.createElement("tbody", null, hist.map(h => /*#__PURE__*/React.createElement("tr", {
+    key: h.id,
+    className: "border-t border-slate-200 dark:border-slate-700"
+  }, /*#__PURE__*/React.createElement("td", {
+    className: "py-1"
+  }, h.name), /*#__PURE__*/React.createElement("td", null, h.fmt), /*#__PURE__*/React.createElement("td", {
+    className: "text-slate-500"
+  }, h.at), /*#__PURE__*/React.createElement("td", {
+    className: "text-right"
+  }, kb(h.size))))))), /*#__PURE__*/React.createElement("div", {
+    className: C
+  }, !confirmReset ? /*#__PURE__*/React.createElement("button", {
+    className: B + ' text-red-600',
+    onClick: () => setConfirmReset(true)
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "RotateCcw",
+    s: 12
+  }), "Restaurar / limpiar sesión") : /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap items-center gap-2 text-sm"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "AlertTriangle",
+    s: 16,
+    c: "text-red-600"
+  }), "Se borrarán chat, fotos, reportes, plantilla y tablero. ¿Continuar?", /*#__PURE__*/React.createElement("button", {
+    className: P + ' !bg-red-700',
+    onClick: reset
+  }, "Sí, limpiar todo"), /*#__PURE__*/React.createElement("button", {
+    className: B,
+    onClick: () => setConfirmReset(false)
+  }, "Cancelar"))))), prev && /*#__PURE__*/React.createElement("div", {
+    className: "fixed inset-0 z-50 bg-black/80 flex flex-col items-center justify-center p-4",
+    onClick: () => setPrev(null)
+  }, /*#__PURE__*/React.createElement("img", {
+    src: prev.src,
+    className: "max-h-[85vh] max-w-full rounded"
+  }), /*#__PURE__*/React.createElement("p", {
+    className: "text-white text-sm mt-2"
+  }, prev.caption || prev.name), /*#__PURE__*/React.createElement("button", {
+    className: "absolute top-4 right-4 text-white"
+  }, /*#__PURE__*/React.createElement(Ic, {
+    n: "X",
+    s: 24
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "fixed bottom-4 right-4 z-50 space-y-2",
+    style: {
+      marginBottom: 'env(safe-area-inset-bottom,0px)'
+    }
+  }, toasts.map(t => /*#__PURE__*/React.createElement("div", {
+    key: t.id,
+    className: 'px-3 py-2 rounded shadow text-sm text-white ' + (t.k === 'err' ? 'bg-red-700' : 'bg-slate-800')
+  }, t.t))));
+}
+ReactDOM.createRoot(document.getElementById('root')).render(/*#__PURE__*/React.createElement(App, null));
+</script></body></html>
